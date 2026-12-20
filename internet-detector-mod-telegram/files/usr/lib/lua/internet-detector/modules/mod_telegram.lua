@@ -1,10 +1,10 @@
+
 --[[
 	Dependences:
 		curl
 --]]
 
 local unistd = require("posix.unistd")
-
 local Module = {
 	name                 = "mod_telegram",
 	runPrio              = 70,
@@ -17,10 +17,10 @@ local Module = {
 	mode                 = 0,		-- 0: connected, 1: disconnected, 2: both
 	hostAlias            = "OpenWrt",
 	connectTimeout       = 10,
-	tgAPIToken           = nil,
-	tgChatId             = nil,
+	tgAPIToken            = nil,
+	tgChatId              = nil,
 	tgMsgURLpattern      = "https://api.telegram.org/bot%s/sendMessage?chat_id=%s&parse_mode=html&text=%s",
-	msgTextPattern       = "<strong>[%s] (%s)</strong> @ %s",	-- Message (host, instance, message)
+	msgTextPattern       = "<strong>[%s] (%s)</strong> @ %s",
 	msgConnectPattern    = "Connected: %s",
 	msgDisconnectPattern = "Disconnected: %s",
 	msgSeparator         = " | ",
@@ -95,7 +95,6 @@ function Module:init(t)
 		self._msgSentConnect    = false
 		self._connected         = false
 	end
-
 	if unistd.access(self.curlExec, "x") then
 		self._enabled = true
 	else
@@ -110,7 +109,6 @@ function Module:init(t)
 		self._enabled = false
 		self.syslog("err", string.format("%s: Telegram chat ID not specified.", self.name))
 	end
-
 	self._msgSendCounter = self.msgSendAttempts
 end
 
@@ -137,11 +135,21 @@ function Module:appendNotice(str)
 	end
 end
 
+-- Retrieve the public IP from the existing public IP module.
+function Module:getPublicIP()
+	for _, module in ipairs(self.config.modules) do
+		if module.name == "mod_public_ip" then
+			return module.status
+		end
+	end
+	return nil
+end
+
 function Module:httpRequest(url)
-	local retCode = 1, data
+	local retCode = 1
+	local data
 
 	self.debugOutput(string.format("--- %s ---", self.name))
-
 	local curl = string.format(
 		'%s%s%s --max-time %s %s "%s"; printf "\n$?";',
 		self.curlExec,
@@ -153,15 +161,14 @@ function Module:httpRequest(url)
 	)
 
 	self.debugOutput(curl)
-
 	local fh = io.popen(curl, "r")
 	if fh then
 		data = fh:read("*a")
 		fh:close()
 		if data ~= nil then
 			local s, e = data:find("[0-9]+\n?$")
-			retCode    = tonumber(data:sub(s))
-			data       = data:sub(0, s - 2)
+			retCode = tonumber(data:sub(s))
+			data = data:sub(0, s - 2)
 			if not data or data == "" then
 				data = nil
 			end
@@ -179,24 +186,23 @@ function Module:httpRequest(url)
 end
 
 function Module:parseResponse(str)
-    local ok, errCode, desc
-    ok = str:match('"ok":(%w+)')
-    if ok == "false" then
-        errCode = tonumber(str:match('"error_code":(%d+)'))
-        if errCode then
-            desc = str:match('"description":"([%w%s%p_]+)"')
-        end
-    end
-    return ok, errCode, desc
+	local ok, errCode, desc
+	ok = str:match('"ok":(%w+)')
+	if ok == "false" then
+		errCode = tonumber(str:match('"error_code":(%d+)'))
+		if errCode then
+			desc = str:match('"description":"([%w%s%p_]+)"')
+		end
+	end
+	return ok, errCode, desc
 end
 
 function Module:messageRequest(msg, textPattern)
 	local retVal = 1
-	local tgMsg  = string.format(
+	local tgMsg = string.format(
 		textPattern, self.hostAlias, self.config.serviceConfig.instance, msg)
-	local url    = string.format(
+	local url = string.format(
 		self.tgMsgURLpattern, self.tgAPIToken, self.tgChatId, self:escape(tgMsg))
-
 	local ok, errCode, desc
 	local retCode, data = self:httpRequest(url)
 	if data then
@@ -243,9 +249,8 @@ function Module:run(currentStatus, lastStatus, timeDiff, timeNow, inetChecked)
 	end
 
 	if currentStatus == 1 then
-		self._aliveCounter   = 0
+		self._aliveCounter = 0
 		self._msgSentConnect = false
-
 		if not self._disconnected then
 			self._disconnected = true
 			self:appendNotice(string.format(
@@ -253,21 +258,27 @@ function Module:run(currentStatus, lastStatus, timeDiff, timeNow, inetChecked)
 		end
 		if not self._msgSentDisconnect and (self.mode == 1 or self.mode == 2) then
 			if self._deadCounter >= self.deadPeriod then
-				self._msgSendCounter    = 0
+				self._msgSendCounter = 0
 				self._msgSentDisconnect = true
 			else
 				self._deadCounter = self._deadCounter + timeDiff
 			end
 		end
 		self._connected = false
-	elseif currentStatus == 0 then
-		self._deadCounter       = 0
-		self._msgSentDisconnect = false
 
+	elseif currentStatus == 0 then
+		self._deadCounter = 0
+		self._msgSentDisconnect = false
 		if not self._connected then
 			self._connected = true
 			self:appendNotice(string.format(
 				self.msgConnectPattern, os.date("%Y.%m.%d %H:%M:%S", os.time())))
+
+			-- Append the already detected public IP.
+			local publicIP = self:getPublicIP()
+			if publicIP and publicIP ~= "" then
+				self:appendNotice("Public IP: " .. publicIP)
+			end
 		end
 		if not self._msgSentConnect and (self.mode == 0 or self.mode == 2) then
 			if self._aliveCounter >= self.alivePeriod then
@@ -283,7 +294,9 @@ function Module:run(currentStatus, lastStatus, timeDiff, timeNow, inetChecked)
 	if self._msgSendCounter < self.msgSendAttempts then
 		if self._msgTimeoutCounter >= self.msgSendTimeout then
 			if #self._msgBuffer > 0 then
-				local retVal = self:sendMessage(table.concat(self._msgBuffer, self.msgSeparator), self.msgTextPattern)
+				local retVal = self:sendMessage(
+					table.concat(self._msgBuffer, self.msgSeparator),
+					self.msgTextPattern)
 				if retVal == 1 then
 					self._msgSendCounter = self._msgSendCounter + 1
 				else
